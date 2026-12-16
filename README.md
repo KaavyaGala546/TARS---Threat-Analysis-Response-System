@@ -2,8 +2,9 @@
 
 # TARS
 
-**Threat Analysis & Response System**
-An AI agent that detects anomalous network traffic, decides how to respond, explains its reasoning in plain English, and checks whether the response worked.
+**Threat Analysis and Response System**
+
+An autonomous security agent that detects anomalous network traffic, chooses a proportionate response, explains its reasoning in plain English, and verifies that the response worked.
 
 ![Python](https://img.shields.io/badge/Python_3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
@@ -22,23 +23,102 @@ An AI agent that detects anomalous network traffic, decides how to respond, expl
 
 </div>
 
-> **About the hosted demo.** The Vercel deployment runs the frontend only. *War Games* runs its traffic simulation in the browser, so it works without a backend. *Mission Control* needs the FastAPI backend, Redis and Celery, so run the stack locally (below) to see live detections there.
+> **About the hosted demo.** The Vercel deployment serves the frontend only. *War Games* simulates traffic in the browser, so it works without a backend. *Mission Control* needs the FastAPI backend, Redis and Celery; run the stack locally (see [Getting started](#getting-started)) to see live detections there.
 
 ---
 
-## How it works
+## Contents
 
-TARS runs a seven-step loop on every batch of traffic: **Observe → Analyze → Reason → Decide → Act → Learn → Validate**.
+- [Overview](#overview)
+- [System architecture](#system-architecture)
+- [The agent loop](#the-agent-loop)
+- [Safety model](#safety-model)
+- [Mission Control](#mission-control)
+- [Technology](#technology)
+- [Getting started](#getting-started)
+- [Protecting an Express app](#protecting-an-express-app)
+- [Project structure](#project-structure)
+
+## Overview
+
+Most intrusion-detection tools stop at an alert, and the analyst is left to decide what to do. TARS closes the loop: it scores each event, reasons about the attacker's history and kill-chain stage, picks the least severe action that will work, and then checks the outcome. Every decision is recorded with a written explanation, and every automated action can be shadowed, queued for approval or rolled back.
+
+## System architecture
+
+```mermaid
+flowchart LR
+    subgraph Sources["Traffic sources"]
+        SDK["tars-sdk-node<br/>Express middleware"]
+        REST["REST ingestion"]
+        SIM["Traffic simulator<br/>and War Games"]
+    end
+
+    subgraph Backend["FastAPI backend"]
+        GW["API gateway<br/>REST, SSE, WebSocket"]
+        BUS[("Redis<br/>event bus and broker")]
+        subgraph Workers["Celery worker and beat"]
+            DETECT["Detection<br/>Isolation Forest + One-Class SVM,<br/>sequence detector"]
+            REASON["Reasoning<br/>IP history, kill-chain stage"]
+            DECIDE["Decision<br/>action scoring"]
+            GATE["Execution gate<br/>shadow, approval, rollback"]
+        end
+        LLM["Explainer<br/>Groq LLaMA, rule-based fallback"]
+        PG[("PostgreSQL")]
+    end
+
+    UI["Next.js Mission Control"]
+
+    SDK --> GW
+    REST --> GW
+    SIM --> GW
+    GW --> BUS --> DETECT --> REASON --> DECIDE --> GATE
+    REASON --> LLM
+    GATE --> PG
+    DETECT --> PG
+    PG --> GW
+    GW -- "live updates via SSE / WebSocket" --> UI
+```
+
+## The agent loop
+
+Every batch of traffic goes through seven steps: **Observe, Analyze, Reason, Decide, Act, Learn, Validate**.
+
+```mermaid
+flowchart LR
+    O["Observe"] --> A["Analyze"] --> R["Reason"] --> D["Decide"] --> X["Act"] --> V["Validate"]
+    V --> L["Learn"]
+    L -. "thresholds and retrained models" .-> A
+```
 
 | Step | Implementation |
 |---|---|
-| **Observe** | Logs arrive over the REST API or the Express middleware in [`tars-sdk-node`](tars-sdk-node). |
-| **Analyze** | An ensemble of **Isolation Forest** and **One-Class SVM** (scikit-learn) scores each event, plus a sequence detector for multi-step patterns (`backend/app/ml`). |
-| **Reason** | A reasoning engine weighs the score with IP history and **kill-chain stage** (Recon → Exploit → Persistence). A Groq-hosted LLaMA model writes a plain-English explanation, with a rule-based fallback when no key is set. |
-| **Decide** | A decision engine maps confidence to an action: block, rate-limit, queue for human approval, or log only. |
-| **Act** | An execution gate applies the action. **Shadow mode** records what TARS *would* do without doing it, and trusted IPs and CIDRs are never blocked. |
-| **Learn** | False-positive feedback adjusts thresholds with an EMA. Once enough feedback builds up, models retrain and are swapped in atomically. |
-| **Validate** | After acting, TARS checks whether the attack actually stopped before closing the incident. Actions auto-roll back after a set time. |
+| **Observe** | Events arrive over the REST API or from the Express middleware in [`tars-sdk-node`](tars-sdk-node). |
+| **Analyze** | An ensemble of **Isolation Forest** and **One-Class SVM** (scikit-learn) scores each event; a sequence detector catches multi-step patterns (`backend/app/ml`). |
+| **Reason** | The reasoning engine combines the score with IP history, time of day and **kill-chain stage** (reconnaissance, exploitation, persistence). A Groq-hosted LLaMA model writes the explanation, with a rule-based fallback when no key is configured. |
+| **Decide** | Five actions are scored by severity, reversibility and escalation cost: monitor, alert, rate-limit, block IP and port close. Low confidence penalises severe actions and favours reversible ones, and the engine will not jump straight to a block without prior escalation unless the risk is critical. |
+| **Act** | The execution gate applies or downgrades the action (see below). |
+| **Validate** | After acting, TARS checks whether the attack actually stopped before closing the incident. Actions roll back automatically after a set time. |
+| **Learn** | False-positive feedback adjusts thresholds with an exponential moving average. After 500 pieces of analyst feedback the models retrain and are swapped in atomically. |
+
+## Safety model
+
+An autonomous system that can block traffic needs firm limits. Every proposed action passes through the execution gate in `backend/app/safety/execution_gate.py`, which applies these rules in order:
+
+```mermaid
+flowchart TD
+    P["Proposed action"] --> T{"Source IP on<br/>the trusted list?"}
+    T -- yes --> N1["Do nothing"]
+    T -- no --> S{"Shadow mode on?"}
+    S -- yes --> N2["Record what TARS<br/>would have done"]
+    S -- no --> H{"Approval mode on and<br/>action is block or rate-limit?"}
+    H -- yes --> Q["Queue for a human<br/>(expires after 24 h)"]
+    H -- no --> C{"Confidence"}
+    C -- "0.8 or higher" --> E["Execute autonomously"]
+    C -- "0.5 to 0.8" --> AL["Downgrade to alert"]
+    C -- "below 0.5" --> M["Downgrade to monitor"]
+```
+
+Shadow mode makes it possible to run TARS against production traffic for days and review its would-be decisions before giving it any authority.
 
 ## Screenshots
 
@@ -49,44 +129,40 @@ TARS runs a seven-step loop on every batch of traffic: **Observe → Analyze →
 </tr>
 <tr>
 <td><img src="docs/mission.png" alt="Mission Control overview"><br><sub><b>Mission Control</b>: threat feed, agent actions, safety controls</sub></td>
-<td><img src="docs/killchain.png" alt="Kill chain tracker"><br><sub><b>Kill Chain Tracker</b>: which stage each attacker has reached</sub></td>
+<td><img src="docs/killchain.png" alt="Kill chain tracker"><br><sub><b>Kill Chain Tracker</b>: the stage each attacker has reached</sub></td>
 </tr>
 </table>
 
 <sub>Mission Control screenshots are from the hosted demo with no backend attached, which is why counters read zero.</sub>
 
-## Architecture
-
-```
- Traffic ──► tars-sdk-node (Express middleware) ──► FastAPI gateway ──► PostgreSQL
-                                                         │
-                                          Redis ◄────────┤ event bus (pub/sub, SSE)
-                                            │            │
-                              Celery worker + beat:  detection → reasoning → decision
-                                            │                         │
-                         ML ensemble (IF + OC-SVM)        Execution gate: shadow mode,
-                         sequence detector                approvals, rollback, trusted IPs
-                                            │                         │
-                                  Groq LLM explainer ◄────────────────┘
-                                            │
-                              Next.js Mission Control (live via SSE / WebSocket)
-```
-
 ## Mission Control
 
-| Page | What it shows |
+| Page | Purpose |
 |---|---|
 | Overview | Live threat feed, autonomous actions, agent status |
-| Live Threat Feed | Every scored event with risk level |
+| Live Threat Feed | Every scored event with its risk level |
 | Kill Chain Tracker | Active attackers and the stage each one has reached |
 | IP Intelligence | History and reputation per source IP |
-| Approval Queue | Medium-confidence actions waiting for a human |
-| Action Logs / Replay | What TARS did, and why |
-| Metrics & Proof | Attack-reduction and efficacy metrics |
+| Approval Queue | Actions waiting for a human decision |
+| Action Logs and Replay | What TARS did, and why |
+| Metrics and Proof | Attack-reduction and efficacy metrics |
 | Safety Controls | Shadow mode, approval mode, confidence thresholds |
-| SDK Integration | How to connect an Express app |
+| SDK Integration | How to connect an Express application |
 
-## Run it locally
+## Technology
+
+| Layer | Choice |
+|---|---|
+| API | FastAPI, SQLAlchemy, Alembic migrations |
+| Background work | Celery worker and beat, Redis as broker and event bus |
+| Detection | scikit-learn: Isolation Forest, One-Class SVM; custom sequence detector |
+| Explanations | Groq-hosted LLaMA with a deterministic fallback |
+| Storage | PostgreSQL (SQLite for development) |
+| Frontend | Next.js 14, live updates over SSE and WebSocket |
+| Integration | `tars-sdk-node` Express middleware |
+| Training data | CICIDS2017 and UNSW-NB15 |
+
+## Getting started
 
 ### Docker (recommended)
 
@@ -101,33 +177,35 @@ open http://localhost:3000/mission-control
 
 ### Without Docker
 
-Needs Python 3.12, Node 18+, PostgreSQL (or SQLite for development) and Redis. Create `backend/venv`, install `backend/requirements.txt`, install the frontend, then:
+Requires Python 3.12, Node 18 or later, PostgreSQL (or SQLite for development) and Redis. Create `backend/venv`, install `backend/requirements.txt`, install the frontend, then:
 
 ```bash
 ./launch_tars.sh     # API :8000, Celery worker + beat, frontend :3000
 ./stop_tars.sh
 ```
 
-### Train the models
+### Training the models
 
-The CICIDS2017 and UNSW-NB15 datasets are not included because of their size. See [`data/README.md`](data/README.md) for downloads, then:
+The CICIDS2017 and UNSW-NB15 datasets are not included because of their size. See [`data/README.md`](data/README.md) for download instructions, then:
 
 ```bash
 python scripts/dataset_loader.py --dataset cicids --mode train --sample 50000
-python scripts/war_games_report.py --duration 3600     # 60-minute stress test report
+python scripts/war_games_report.py --duration 3600     # 60-minute stress-test report
 ```
 
-Without trained models, detection uses a synthetic fallback scorer.
+Without trained models, detection falls back to a synthetic scorer.
 
 ### Tests
 
 ```bash
-cd backend && pytest     # kill chain, metrics and safety layer
+cd backend && pytest
 ```
 
-## Protect an Express app
+The suite has 20 tests covering kill-chain classification, metrics and the safety layer.
 
-The SDK lives in [`tars-sdk-node`](tars-sdk-node) (not published to npm yet):
+## Protecting an Express app
+
+The SDK lives in [`tars-sdk-node`](tars-sdk-node) and is not yet published to npm:
 
 ```bash
 npm install ./tars-sdk-node
@@ -143,24 +221,24 @@ app.use(tars.analyzeTraffic());
 
 ```
 backend/
-  app/api/          REST + WebSocket endpoints (threats, kill chain, safety, metrics, SDK)
-  app/ml/           Isolation Forest + One-Class SVM ensemble, sequence detector, adaptive thresholds
-  app/intelligence/ reasoning engine, LLM + fallback explainers
-  app/safety/       execution gate, approvals, false-positive mitigation, rollback
-  app/kill_chain/   attacker stage tracking
-  app/tasks/        Celery tasks: detection, response, agent loop
-  tests/            pytest suite
-frontend/           Next.js 14 Mission Control and War Games
-tars-sdk-node/      Express middleware
-scripts/            dataset loader, traffic simulator, war-games report
+  app/api/            REST and WebSocket endpoints (threats, kill chain, safety, metrics, SDK)
+  app/ml/             detection ensemble, sequence detector, adaptive thresholds
+  app/intelligence/   reasoning engine, LLM and fallback explainers
+  app/safety/         execution gate, approvals, false-positive mitigation, rollback
+  app/kill_chain/     attacker stage tracking
+  app/tasks/          Celery tasks: detection, response, agent loop
+  tests/              pytest suite
+frontend/             Next.js 14 Mission Control and War Games
+tars-sdk-node/        Express middleware
+scripts/              dataset loader, traffic simulator, war-games report
 ```
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
 
 ---
 
 <div align="center">
-Built by <a href="https://github.com/KaavyaGala546">Kaavya Gala</a>
+<sub>Designed and built by <a href="https://github.com/KaavyaGala546">Kaavya Gala</a></sub>
 </div>
