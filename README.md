@@ -1,176 +1,166 @@
-<p align="center">
-  <h1 align="center">TARS</h1>
-  <p align="center"><strong>Threat Analysis & Response System</strong></p>
-  <p align="center">
-    An autonomous AI agent that watches, learns, and eliminates network threats in real-time.
-  </p>
-  <p align="center">
-    Created by <strong>Kaavya Gala</strong>
-  </p>
-</p>
+<div align="center">
 
-<p align="center">
-  <img src="https://img.shields.io/badge/python-3.11+-cc0000?style=flat-square&logo=python&logoColor=white" />
-  <img src="https://img.shields.io/badge/next.js-14-000000?style=flat-square&logo=next.js" />
-  <img src="https://img.shields.io/badge/fastapi-0.104-009688?style=flat-square&logo=fastapi" />
-  <img src="https://img.shields.io/badge/license-MIT-333333?style=flat-square" />
-</p>
+# TARS
+
+**Threat Analysis & Response System**
+An AI agent that detects anomalous network traffic, decides how to respond, explains its reasoning in plain English, and checks whether the response worked.
+
+![Python](https://img.shields.io/badge/Python_3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+![scikit-learn](https://img.shields.io/badge/scikit--learn-F7931E?logo=scikitlearn&logoColor=white)
+![Celery](https://img.shields.io/badge/Celery_+_Redis-37814A?logo=celery&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?logo=postgresql&logoColor=white)
+![Next.js](https://img.shields.io/badge/Next.js_14-000000?logo=nextdotjs&logoColor=white)
+![Groq](https://img.shields.io/badge/Groq_LLM-F55036)
+![License: MIT](https://img.shields.io/badge/License-MIT-lightgrey)
+
+**[Live demo](https://tars-threat-analysis-response-syste.vercel.app)** ·
+[War Games](https://tars-threat-analysis-response-syste.vercel.app/war-games) ·
+[Deployment guide](DEPLOYMENT.md)
+
+<img src="docs/wargames.gif" alt="War Games: a brute-force simulation streams events that TARS scores and blocks" width="900">
+
+</div>
+
+> **About the hosted demo.** The Vercel deployment runs the frontend only. *War Games* runs its traffic simulation in the browser, so it works without a backend. *Mission Control* needs the FastAPI backend, Redis and Celery, so run the stack locally (below) to see live detections there.
 
 ---
 
-## What is TARS?
+## How it works
 
-TARS is a **fully autonomous AI-powered intrusion detection and response system** built on the **O.A.R.D.A.L.V.** loop (Observe → Analyze → Reason → Decide → Act → Learn → Validate). It doesn't just detect threats — it reasons about them, takes defensive action, and explains its logic in plain English.
+TARS runs a seven-step loop on every batch of traffic: **Observe → Analyze → Reason → Decide → Act → Learn → Validate**.
 
-Unlike traditional rule-based systems, TARS uses an **Ensemble ML core** combined with an **AI Reasoning Engine** that evaluates context, IP intelligence, and kill-chain positioning to make high-confidence autonomous decisions.
-
-### 🛡 Core Capabilities
-
-| Capability | Description |
+| Step | Implementation |
 |---|---|
-| **Ensemble Detection** | Isolation Forest + One-Class SVM trained on CICIDS2017 & UNSW-NB15 |
-| **Kill Chain Tracking** | Real-time mapping of attackers to stages: `RECON` → `EXPLOIT` → `PERSISTENCE` |
-| **Mission Control** | A state-of-the-art command center with live feeds, metrics, and security controls |
-| **Safety Layers** | **Shadow Mode** for baseline testing and **Human-in-the-loop** approval queues |
-| **Adaptive Learning** | Automatic threshold adjustments via EMA and atomic model retraining (500+ feedback samples) |
-| **Validation Step** | The 7th step: TARS validates if its action actually stopped the attack before closing the ticket |
-| **LLM Reasoning** | Groq-powered (LLaMA 3) natural language threat analysis and reasoning reports |
+| **Observe** | Logs arrive over the REST API or the Express middleware in [`tars-sdk-node`](tars-sdk-node). |
+| **Analyze** | An ensemble of **Isolation Forest** and **One-Class SVM** (scikit-learn) scores each event, plus a sequence detector for multi-step patterns (`backend/app/ml`). |
+| **Reason** | A reasoning engine weighs the score with IP history and **kill-chain stage** (Recon → Exploit → Persistence). A Groq-hosted LLaMA model writes a plain-English explanation, with a rule-based fallback when no key is set. |
+| **Decide** | A decision engine maps confidence to an action: block, rate-limit, queue for human approval, or log only. |
+| **Act** | An execution gate applies the action. **Shadow mode** records what TARS *would* do without doing it, and trusted IPs and CIDRs are never blocked. |
+| **Learn** | False-positive feedback adjusts thresholds with an EMA. Once enough feedback builds up, models retrain and are swapped in atomically. |
+| **Validate** | After acting, TARS checks whether the attack actually stopped before closing the incident. Actions auto-roll back after a set time. |
 
----
+## Screenshots
 
-## 🏗 Architecture
+<table>
+<tr>
+<td width="50%"><img src="docs/landing.png" alt="TARS landing page"><br><sub><b>Landing</b></sub></td>
+<td width="50%"><img src="docs/wargames-live.png" alt="War Games during a simulated brute-force attack"><br><sub><b>War Games</b>: events scored and blocked in real time</sub></td>
+</tr>
+<tr>
+<td><img src="docs/mission.png" alt="Mission Control overview"><br><sub><b>Mission Control</b>: threat feed, agent actions, safety controls</sub></td>
+<td><img src="docs/killchain.png" alt="Kill chain tracker"><br><sub><b>Kill Chain Tracker</b>: which stage each attacker has reached</sub></td>
+</tr>
+</table>
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    TARS — Mission Control                    │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│  ┌──────────┐    ┌──────────┐    ┌──────────────────────┐   │
-│  │ Ingest   │───▶│ FastAPI  │───▶│ Celery Loop          │   │
-│  │ (Logs)   │    │ Gateway  │    │ (Analyze → Act)      │   │
-│  └──────────┘    └──────────┘    └──────────┬───────────┘   │
-│                                             │               │
-│                                    ┌────────▼────────┐      │
-│                                    │ ML Ensemble     │      │
-│                                    │ Reasoning Engine│      │
-│                                    └────────┬────────┘      │
-│                                             │               │
-│                        ┌────────────────────┼───────────────┤
-│                        │                    │               │
-│                ┌───────▼───────┐    ┌───────▼──────┐  ┌─────▼─────┐
-│                │ Action Gate   │    │ Kill Chain   │  │ Groq LLM  │
-│                │ (Block/Limit) │    │ Intelligence │  │ (Explain) │
-│                └───────┬───────┘    └──────────────┘  └───────────┘
-│                        │                                    │
-│                ┌───────▼────────┐                           │
-│                │ Event Bus      │◀──────────────────────────┘
-│                │ (Redis PubSub) │──▶ Next.js Mission Control
-│                └────────────────┘
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
+<sub>Mission Control screenshots are from the hosted demo with no backend attached, which is why counters read zero.</sub>
 
----
-
-## 📂 Project Structure
+## Architecture
 
 ```
-TARS/
-├── backend/
-│   ├── main.py                     # FastAPI Entry Point
-│   ├── app/
-│   │   ├── api/
-│   │   │   ├── kill_chain.py       # Attacker profiling API
-│   │   │   ├── safety.py           # Approval & Mode controls
-│   │   │   └── metrics.py          # Impact & Efficacy analytics
-│   │   ├── kill_chain/
-│   │   │   └── tracker.py          # Attacker state management
-│   │   ├── safety/
-│   │   │   ├── execution_gate.py   # Shadow Mode & Confidence logic
-│   │   │   └── approval_handler.py # Human-in-the-loop queue
-│   │   ├── metrics/
-│   │   │   └── validator.py        # Post-action efficacy analysis
-│   │   └── ml/
-│   │       └── adaptive.py         # EMA Thresholding & Retraining
-├── frontend/
-│   ├── app/
-│   │   ├── mission-control/        # The Command Center
-│   │   │   ├── kill-chain/         # Active attacker tracking
-│   │   │   ├── approvals/          # Human-in-the-loop queue
-│   │   │   ├── metrics/            # Real-world impact & ROI
-│   │   │   └── safety/             # Shadow Mode & Threshold sliders
-│   │   └── war-games/              # LETHAL simulation console
-│   └── components/
-│       ├── layout/Sidebar.tsx      # High-performance navigation
-├── scripts/
-│   ├── war_games_report.py         # 60-minute stress test report
-│   └── dataset_loader.py           # ML training tools
-└── DEPLOYMENT.md                   # Production setup guide
+ Traffic ──► tars-sdk-node (Express middleware) ──► FastAPI gateway ──► PostgreSQL
+                                                         │
+                                          Redis ◄────────┤ event bus (pub/sub, SSE)
+                                            │            │
+                              Celery worker + beat:  detection → reasoning → decision
+                                            │                         │
+                         ML ensemble (IF + OC-SVM)        Execution gate: shadow mode,
+                         sequence detector                approvals, rollback, trusted IPs
+                                            │                         │
+                                  Groq LLM explainer ◄────────────────┘
+                                            │
+                              Next.js Mission Control (live via SSE / WebSocket)
 ```
 
----
+## Mission Control
 
-## 🚀 Quick Start (Docker)
+| Page | What it shows |
+|---|---|
+| Overview | Live threat feed, autonomous actions, agent status |
+| Live Threat Feed | Every scored event with risk level |
+| Kill Chain Tracker | Active attackers and the stage each one has reached |
+| IP Intelligence | History and reputation per source IP |
+| Approval Queue | Medium-confidence actions waiting for a human |
+| Action Logs / Replay | What TARS did, and why |
+| Metrics & Proof | Attack-reduction and efficacy metrics |
+| Safety Controls | Shadow mode, approval mode, confidence thresholds |
+| SDK Integration | How to connect an Express app |
+
+## Run it locally
+
+### Docker (recommended)
 
 ```bash
-# 1. Clone & Setup
 git clone https://github.com/KaavyaGala546/TARS---Threat-Analysis-Response-System.git
-cd TARS---Threat-Analysis-Response-System/TARS
-cp .env.example .env
-
-# 2. Add your GROQ_API_KEY to .env
-
-# 3. Spin up the stack
+cd TARS---Threat-Analysis-Response-System
+cp .env.example .env              # add GROQ_API_KEY for LLM explanations (optional)
 docker-compose up -d --build
-
-# 4. Initialize Database
 docker-compose exec backend alembic upgrade head
-
-# 5. Access Mission Control
 open http://localhost:3000/mission-control
 ```
 
----
+### Without Docker
 
-## 🎮 The War Games Console
-
-Navigate to `/war-games`. This is the flagship demonstration tool that allows you to:
-1. **Engage Targets**: Simulate high-frequency attacks against a target URL.
-2. **Select Vectors**: Choose between `Brute Force`, `DDoS`, `Port Scan`, or `Zero-Day`.
-3. **Watch the Loop**: See the sidebar update in real-time as TARS detects the anomaly, calculates risk, and executes a defensive block.
-
----
-
-## 🛡 Mission Control Pages
-
-| View | Purpose |
-|---|---|
-| **Overview** | Real-time threat feed and system throughput. |
-| **Kill Chain** | Identifies the exact stage of every active attacker. |
-| **Approvals** | Human-in-the-loop queue for medium-confidence actions. |
-| **Metrics** | Proof of efficacy: Attack reduction delta & ROI. |
-| **Safety** | Toggle Shadow Mode or adjust Auto-Execute thresholds. |
-
----
-
-## 🧪 Training & Simulation
+Needs Python 3.12, Node 18+, PostgreSQL (or SQLite for development) and Redis. Create `backend/venv`, install `backend/requirements.txt`, install the frontend, then:
 
 ```bash
-# Train on CICIDS2017
-python scripts/dataset_loader.py --dataset cicids --mode train --sample 50000
-
-# Run a 60-minute War Game stress test
-python scripts/war_games_report.py --duration 3600
+./launch_tars.sh     # API :8000, Celery worker + beat, frontend :3000
+./stop_tars.sh
 ```
 
+### Train the models
+
+The CICIDS2017 and UNSW-NB15 datasets are not included because of their size. See [`data/README.md`](data/README.md) for downloads, then:
+
+```bash
+python scripts/dataset_loader.py --dataset cicids --mode train --sample 50000
+python scripts/war_games_report.py --duration 3600     # 60-minute stress test report
+```
+
+Without trained models, detection uses a synthetic fallback scorer.
+
+### Tests
+
+```bash
+cd backend && pytest     # kill chain, metrics and safety layer
+```
+
+## Protect an Express app
+
+The SDK lives in [`tars-sdk-node`](tars-sdk-node) (not published to npm yet):
+
+```bash
+npm install ./tars-sdk-node
+```
+
+```js
+const { TarsMiddleware } = require("tars-sdk-node");
+const tars = new TarsMiddleware({ serverUrl: "http://localhost:8000", mode: "monitoring" });
+app.use(tars.analyzeTraffic());
+```
+
+## Project structure
+
+```
+backend/
+  app/api/          REST + WebSocket endpoints (threats, kill chain, safety, metrics, SDK)
+  app/ml/           Isolation Forest + One-Class SVM ensemble, sequence detector, adaptive thresholds
+  app/intelligence/ reasoning engine, LLM + fallback explainers
+  app/safety/       execution gate, approvals, false-positive mitigation, rollback
+  app/kill_chain/   attacker stage tracking
+  app/tasks/        Celery tasks: detection, response, agent loop
+  tests/            pytest suite
+frontend/           Next.js 14 Mission Control and War Games
+tars-sdk-node/      Express middleware
+scripts/            dataset loader, traffic simulator, war-games report
+```
+
+## License
+
+MIT, see [LICENSE](LICENSE).
+
 ---
 
-## ⚖️ License
-
-MIT. 
-
----
-
-<p align="center">
-  <strong>TARS doesn't sleep. It doesn't forget. It doesn't forgive.</strong>
-</p>
+<div align="center">
+Built by <a href="https://github.com/KaavyaGala546">Kaavya Gala</a>
+</div>

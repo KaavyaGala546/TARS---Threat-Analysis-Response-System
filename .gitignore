@@ -37,3 +37,9 @@ artifacts/
 brain/
 scratch/
 browser/
+
+# Runtime files
+*.log
+.*_pid
+celerybeat-schedule*
+*.tsbuildinfo

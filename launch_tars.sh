@@ -3,7 +3,7 @@
 # TARS Native Launch Script
 # This script starts all 4 required services without Docker.
 
-PROJECT_ROOT="/Users/kaavyagala/Desktop/amazing/TARS---Threat-Analysis-Response-System"
+PROJECT_ROOT="$(cd "$(dirname "$0")" && pwd)"
 
 echo "🚀 Starting TARS System..."
 
